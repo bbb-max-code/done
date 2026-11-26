@@ -1,0 +1,644 @@
+'use strict';
+{
+// ---------- Konstanten ----------
+const APP = 'done';
+const ITER = 600000;                       // PBKDF2-Iterationen (OWASP-Empfehlung für SHA-256)
+const LS = { data: 'done.data', cfg: 'done.cfg', key: 'done.key', meta: 'done.meta' };
+const RE_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const RE_ID = /^[a-z0-9-]{1,40}$/;
+const RE_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+const DEFAULT_CATS = [
+  ['sport', 'Sport', '🏃', '#2E9E5B'],
+  ['arbeit', 'Arbeit', '💼', '#3B6FD8'],
+  ['boerse', 'Börse', '📈', '#0E8C8C'],
+  ['kinder', 'Mit Kindern lernen', '📚', '#E07B24'],
+  ['kochen', 'Kochen', '🍳', '#C8453B'],
+  ['mutter', 'Mutter', '👵', '#9B5BC9'],
+  ['freunde', 'Freunde getroffen', '🤝', '#D9A400'],
+  ['holyfriday', 'Holy Friday', '😇', '#C2185B', ['alkohol', 'freunde', 'zocken']],
+  ['alkohol', 'Alkohol', '🍺', '#8D6E3F'],
+  ['zocken', 'Zocken', '🎮', '#0096C7'],
+  ['admin', 'Administrativa', '🗂️', '#6B7280'],
+].map(([id, name, emoji, color, implies], o) => ({ id, name, emoji, color, implies: implies || [], archived: false, o, t: 0 }));
+
+// ---------- Speicher ----------
+const load = (k, def) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : def; } catch { return def; } };
+const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { toast('Lokales Speichern fehlgeschlagen'); return false; } };
+const drop = k => { try { localStorage.removeItem(k); } catch {} };
+
+let data = load(LS.data, null);
+if (!data || !data.cats) {
+  data = { v: 1, cats: {}, days: {} };
+  for (const c of DEFAULT_CATS) data.cats[c.id] = { ...c };
+}
+let cfg = load(LS.cfg, null);              // { owner, repo, path, token }
+let keyInfo = load(LS.key, null);          // { raw, salt, iter }
+let meta = load(LS.meta, { lastSync: 0, pending: false });
+let cryptoKey = null;
+let changeSeq = 0;
+
+// ---------- Datum ----------
+const pad = n => String(n).padStart(2, '0');
+const dkey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parse = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d, 12); };
+const today = () => { const d = new Date(); d.setHours(12, 0, 0, 0); return d; };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const dayDiff = (a, b) => Math.round((a - b) / 864e5);
+const F = (o) => new Intl.DateTimeFormat('de-DE', o);
+const fWeekday = F({ weekday: 'long' });
+const fLong = F({ day: 'numeric', month: 'long', year: 'numeric' });
+const fFull = F({ weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
+const fMon = F({ month: 'short' });
+const fShort = F({ day: 'numeric', month: 'short' });
+const fTime = F({ hour: '2-digit', minute: '2-digit' });
+const fNum = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
+const fmtSync = ts => { const d = new Date(ts); return dkey(d) === dkey(new Date()) ? fTime.format(d) : fShort.format(d) + ' ' + fTime.format(d); };
+
+// ---------- State ----------
+const st = { view: 'today', day: today(), followToday: true, year: new Date().getFullYear(), detail: null, sel: null, sync: 'idle', syncMsg: '' };
+
+// ---------- DOM-Helfer (kein innerHTML → kein XSS) ----------
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  if (props) for (const k in props) {
+    const v = props[k];
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style') for (const s in v) el.style.setProperty(s, v[s]);
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'value' || k === 'checked') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat(Infinity)) if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  return el;
+}
+const SVGNS = 'http://www.w3.org/2000/svg';
+const chev = dir => { const s = document.createElementNS(SVGNS, 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS(SVGNS, 'path'); p.setAttribute('d', dir === 'l' ? 'M15 5l-7 7 7 7' : 'M9 5l7 7-7 7'); s.append(p); return s; };
+const onColor = hex => { const n = parseInt(hex.slice(1), 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255; return (0.299 * r + 0.587 * g + 0.114 * b) > 140 ? '#111114' : '#ffffff'; };
+
+const $view = document.getElementById('view');
+const $sheet = document.getElementById('sheet');
+const $toast = document.getElementById('toast');
+let toastT = 0;
+function toast(msg) { $toast.textContent = msg; $toast.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { $toast.hidden = true; }, 2600); }
+let sheetAt = 0;
+function openSheet(...kids) { $sheet.replaceChildren(h('div', { class: 'panel', role: 'dialog', 'aria-modal': 'true' }, kids)); $sheet.hidden = false; sheetAt = Date.now(); }
+function closeSheet() { $sheet.hidden = true; $sheet.replaceChildren(); }
+$sheet.addEventListener('click', e => { if (e.target === $sheet && Date.now() - sheetAt > 500) closeSheet(); });
+// Nach einem langen Druck schluckt iOS den folgenden Klick nicht immer – er darf im Dialog nichts auslösen.
+let swallowClick = false;
+document.addEventListener('pointerdown', () => { swallowClick = false; }, true);
+document.addEventListener('click', e => { if (swallowClick) { swallowClick = false; e.preventDefault(); e.stopPropagation(); } }, true);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$sheet.hidden) closeSheet();
+  if ($sheet.hidden && st.view === 'today' && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName || '')) {
+    if (e.key === 'ArrowLeft') shiftDay(-1);
+    if (e.key === 'ArrowRight') shiftDay(1);
+  }
+});
+function ask(title, text, ok, danger) {
+  return new Promise(res => {
+    const done = v => { closeSheet(); res(v); };
+    openSheet(h('h3', null, title), h('p', { class: 'sub' }, text),
+      h('div', { class: 'btns' },
+        h('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), onclick: () => done(true) }, ok),
+        h('button', { class: 'btn ghost', onclick: () => done(false) }, 'Abbrechen')));
+  });
+}
+
+// ---------- Daten ----------
+const sortedCats = () => Object.values(data.cats).sort((a, b) => a.o - b.o);
+const activeCats = () => sortedCats().filter(c => !c.archived);
+const entry = (dk, id) => { const e = data.days[dk]?.[id]; return e && !e.d ? e : null; };
+function put(dk, id, val) { (data.days[dk] ||= {})[id] = { t: Date.now(), ...val }; }
+function persist() { save(LS.data, data); }
+function changed() {
+  changeSeq++; persist();
+  meta.pending = true; save(LS.meta, meta);
+  render(); scheduleSync();
+}
+
+function toggle(c, dk) {
+  if (entry(dk, c.id)) {
+    put(dk, c.id, { d: 1 });
+    // automatisch gesetzte Kategorien (z. B. durch Holy Friday) wieder entfernen, sofern ohne Notiz
+    for (const id of c.implies || []) { const e = entry(dk, id); if (e && e.a === c.id && !e.n) put(dk, id, { d: 1 }); }
+  } else {
+    put(dk, c.id, {});
+    applyImplies(c, dk);
+  }
+  changed();
+}
+function applyImplies(c, dk) {
+  for (const id of c.implies || []) if (data.cats[id] && !entry(dk, id)) put(dk, id, { a: c.id });
+}
+
+function countYear(y) {
+  const out = {}, pre = y + '-';
+  for (const dk in data.days) if (dk.startsWith(pre)) for (const id in data.days[dk]) if (!data.days[dk][id].d) out[id] = (out[id] || 0) + 1;
+  return out;
+}
+function lastDay(id) {
+  let best = null;
+  for (const dk in data.days) if (entry(dk, id) && (!best || dk > best)) best = dk;
+  return best;
+}
+
+// Merge zweier Stände: pro Eintrag gewinnt der neuere Zeitstempel (Löschungen sind Grabsteine).
+function merge(local, remote) {
+  if (!remote) return { data: local, localNewer: true, remoteNewer: false };
+  let ln = false, rn = false;
+  const pick = (a, b) => {
+    if (a && b) { if (a.t > b.t) { ln = true; return a; } if (b.t > a.t) { rn = true; return b; } return a; }
+    if (a) { ln = true; return a; }
+    rn = true; return b;
+  };
+  const out = { v: 1, cats: {}, days: {} };
+  for (const id of new Set([...Object.keys(local.cats), ...Object.keys(remote.cats)])) out.cats[id] = pick(local.cats[id], remote.cats[id]);
+  for (const dk of new Set([...Object.keys(local.days), ...Object.keys(remote.days)])) {
+    const a = local.days[dk] || {}, b = remote.days[dk] || {}, o = {};
+    for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) o[id] = pick(a[id], b[id]);
+    out.days[dk] = o;
+  }
+  return { data: out, localNewer: ln, remoteNewer: rn };
+}
+
+// Fremde Daten (Repo, Import) streng prüfen – nur bekannte Felder, saubere Schlüssel.
+function sanitize(x) {
+  if (!x || typeof x !== 'object' || typeof x.cats !== 'object' || typeof x.days !== 'object') throw new Error('Ungültiges Datenformat');
+  const str = (v, n) => typeof v === 'string' ? v.slice(0, n) : '';
+  const num = v => (Number.isFinite(v) ? v : 0);
+  const out = { v: 1, cats: {}, days: {} };
+  for (const [id, c] of Object.entries(x.cats)) {
+    if (!RE_ID.test(id) || !c || typeof c !== 'object') continue;
+    out.cats[id] = {
+      id, name: str(c.name, 40) || id, emoji: str(c.emoji, 16), color: RE_COLOR.test(c.color) ? c.color : '#6B7280',
+      implies: Array.isArray(c.implies) ? c.implies.filter(i => typeof i === 'string' && RE_ID.test(i)).slice(0, 20) : [],
+      archived: !!c.archived, o: num(c.o), t: num(c.t),
+    };
+  }
+  for (const [dk, day] of Object.entries(x.days)) {
+    if (!RE_DAY.test(dk) || !day || typeof day !== 'object') continue;
+    const o = {};
+    for (const [id, e] of Object.entries(day)) {
+      if (!RE_ID.test(id) || !e || typeof e !== 'object') continue;
+      const v = { t: num(e.t) };
+      if (e.d) v.d = 1; else { if (e.n) v.n = str(e.n, 200); if (e.a && RE_ID.test(e.a)) v.a = e.a; }
+      o[id] = v;
+    }
+    out.days[dk] = o;
+  }
+  return out;
+}
+
+// ---------- Krypto: PBKDF2 → AES-256-GCM, gzip vor der Verschlüsselung ----------
+const te = new TextEncoder(), td = new TextDecoder();
+const AAD = te.encode('done/1');
+const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode(...u8.subarray(i, i + 8192)); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(String(s).replace(/\s+/g, '')), c => c.charCodeAt(0));
+const pipe = (u8, ts) => new Response(new Blob([u8]).stream().pipeThrough(ts)).arrayBuffer().then(b => new Uint8Array(b));
+async function derive(pass, salt, iter) {
+  const base = await crypto.subtle.importKey('raw', te.encode(pass.normalize('NFC')), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter }, base, 256));
+}
+const aesKey = raw => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+async function seal(obj) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const pt = await pipe(te.encode(JSON.stringify(obj)), new CompressionStream('gzip'));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: AAD }, cryptoKey, pt));
+  return JSON.stringify({ app: APP, v: 1, kdf: { alg: 'PBKDF2-SHA256', iter: keyInfo.iter, salt: keyInfo.salt }, enc: 'AES-256-GCM(gzip(json))', iv: b64(iv), ct: b64(ct) }, null, 1);
+}
+async function unseal(file, key) {
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(file.iv), additionalData: AAD }, key, unb64(file.ct));
+  return JSON.parse(td.decode(await pipe(new Uint8Array(pt), new DecompressionStream('gzip'))));
+}
+function parseFile(text) {
+  let f; try { f = JSON.parse(text); } catch { f = null; }
+  if (!f || f.app !== APP || !f.kdf || !f.iv || !f.ct) throw new Error('Die Datei im Repo ist keine Done-Datei');
+  if (!(f.kdf.iter >= 100000 && f.kdf.iter <= 5000000)) throw new Error('Ungültige Schlüsselparameter in der Datei');
+  return f;
+}
+
+// ---------- GitHub Contents-API ----------
+class HttpErr extends Error { constructor(status, msg) { super(msg || 'HTTP ' + status); this.status = status; } }
+const repoUrl = c => `https://api.github.com/repos/${encodeURIComponent(c.owner)}/${encodeURIComponent(c.repo)}`;
+const fileUrl = c => repoUrl(c) + '/contents/' + c.path.split('/').map(encodeURIComponent).join('/');
+const api = (c, url, opt = {}) => fetch(url, {
+  cache: 'no-store', referrerPolicy: 'no-referrer', ...opt,
+  headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + c.token, ...(opt.body ? { 'Content-Type': 'application/json' } : {}) },
+});
+async function getFile(c) {
+  const r = await api(c, fileUrl(c));
+  if (r.status === 404) return null;
+  if (!r.ok) throw new HttpErr(r.status);
+  const j = await r.json();
+  if (!j.content && j.size > 0) throw new Error('Datei zu groß für die API');
+  return { sha: j.sha, text: atob((j.content || '').replace(/\s+/g, '')) };
+}
+async function putFile(c, text, sha) {
+  const body = { message: 'Done-Sync ' + new Date().toISOString().slice(0, 16).replace('T', ' '), content: btoa(text) };
+  if (sha) body.sha = sha;
+  const r = await api(c, fileUrl(c), { method: 'PUT', body: JSON.stringify(body) });
+  if (r.status === 409 || r.status === 422) return false;   // jemand anderes war schneller → neu mergen
+  if (!r.ok) throw new HttpErr(r.status);
+  return true;
+}
+function errMsg(e) {
+  if (e instanceof TypeError) return 'Offline';
+  if (e.status === 401) return 'Token ungültig oder abgelaufen';
+  if (e.status === 403) return 'Kein Zugriff – Token braucht „Contents: Read and write“';
+  if (e.status === 404) return 'Repo nicht gefunden oder Token hat keinen Zugriff darauf';
+  return e.message || 'Unbekannter Fehler';
+}
+
+// ---------- Sync ----------
+let syncing = false, again = false, syncT = 0;
+const syncReady = () => !!(cfg && cryptoKey);
+function scheduleSync(ms = 1500) { clearTimeout(syncT); syncT = setTimeout(sync, ms); }
+function setSync(s, msg = '') { st.sync = s; st.syncMsg = msg; renderStatus(); }
+async function sync() {
+  if (!syncReady()) return;
+  if (syncing) { again = true; return; }
+  syncing = true; setSync('busy');
+  try {
+    for (let i = 0; ; i++) {
+      if (i >= 4) throw new Error('Konflikt beim Schreiben – später nochmal');
+      const f = await getFile(cfg);
+      let remote = null;
+      if (f) {
+        const file = parseFile(f.text);
+        if (file.kdf.salt !== keyInfo.salt) throw new Error('Datei wurde mit anderer Passphrase angelegt – bitte neu verbinden');
+        try { remote = sanitize(await unseal(file, cryptoKey)); } catch { throw new Error('Entschlüsseln fehlgeschlagen – bitte neu verbinden'); }
+      }
+      const m = merge(data, remote);
+      data = m.data; persist();
+      const seq = changeSeq;
+      if (m.remoteNewer) render();
+      if (!f || m.localNewer) { if (!(await putFile(cfg, await seal(data), f && f.sha))) continue; }
+      if (seq === changeSeq) meta.pending = false;
+      meta.lastSync = Date.now(); save(LS.meta, meta);
+      setSync('ok');
+      break;
+    }
+  } catch (e) {
+    setSync(e instanceof TypeError ? 'offline' : 'error', errMsg(e));
+  } finally {
+    syncing = false;
+    if (again) { again = false; scheduleSync(300); }
+  }
+}
+function statusInfo() {
+  if (!syncReady()) return ['off', 'Nur auf diesem Gerät – Sync in den Einstellungen einrichten'];
+  if (st.sync === 'busy') return ['busy', 'Synchronisiere …'];
+  if (st.sync === 'offline') return ['warn', 'Offline – wird später synchronisiert'];
+  if (st.sync === 'error') return ['err', 'Sync-Fehler: ' + st.syncMsg];
+  if (meta.pending) return ['warn', 'Noch nicht synchronisiert'];
+  return ['ok', meta.lastSync ? 'Synchronisiert ' + fmtSync(meta.lastSync) : 'Verbunden'];
+}
+function statusEl() {
+  const el = h('button', { class: 'status', type: 'button', onclick: () => { if (st.view !== 'settings') go('settings'); else sync(); } });
+  fillStatus(el); return el;
+}
+function fillStatus(el) { const [s, t] = statusInfo(); el.dataset.s = s; el.textContent = t; }
+function renderStatus() { document.querySelectorAll('.status').forEach(fillStatus); }
+
+// ---------- Ansichten ----------
+function go(view) { st.view = view; render(); window.scrollTo(0, 0); }
+function shiftDay(n) {
+  const d = addDays(st.day, n);
+  if (d > today()) return;
+  st.day = d; st.followToday = dkey(d) === dkey(today()); render();
+}
+function render() {
+  if (st.followToday) st.day = today();
+  const v = st.view === 'year' ? viewYear() : st.view === 'settings' ? viewSettings() : viewToday();
+  $view.replaceChildren(v);
+  document.querySelectorAll('.tabs button').forEach(b => {
+    if (b.dataset.view === st.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+}
+
+function viewToday() {
+  const dk = dkey(st.day), diff = dayDiff(st.day, today());
+  const rel = diff === 0 ? 'heute' : diff === -1 ? 'gestern' : '';
+  const cats = activeCats();
+  const done = cats.filter(c => entry(dk, c.id)).length;
+  return h('section', null,
+    h('header', { class: 'head' },
+      h('div', null,
+        h('h1', null, fWeekday.format(st.day)),
+        h('p', { class: 'sub' }, fLong.format(st.day), rel ? ' · ' + rel : '', done ? ` · ${done} erledigt` : '')),
+      h('div', { class: 'nav' },
+        diff !== 0 ? h('button', { class: 'pill', type: 'button', onclick: () => { st.followToday = true; render(); } }, 'Heute') : null,
+        h('button', { class: 'icon', type: 'button', 'aria-label': 'Vorheriger Tag', onclick: () => shiftDay(-1) }, chev('l')),
+        h('button', { class: 'icon', type: 'button', 'aria-label': 'Nächster Tag', disabled: diff >= 0, onclick: () => shiftDay(1) }, chev('r')))),
+    h('div', { class: 'grid' }, cats.map(c => tile(c, dk))),
+    h('p', { class: 'hint' }, 'Antippen = erledigt · Lange drücken = Notiz'),
+    statusEl());
+}
+
+function tile(c, dk) {
+  const e = entry(dk, c.id);
+  const note = e ? (e.n || (e.a ? 'via ' + (data.cats[e.a]?.name || '') : '')) : '';
+  const b = h('button', {
+    class: 'tile' + (e ? ' on' : ''), type: 'button', 'aria-pressed': String(!!e),
+    style: { '--c': c.color, '--on': onColor(c.color) },
+  },
+    h('span', { class: 'em', 'aria-hidden': 'true' }, c.emoji),
+    h('span', { class: 'tx' }, h('span', { class: 'nm' }, c.name), note ? h('span', { class: 'nt' }, note) : null),
+    h('span', { class: 'ck', 'aria-hidden': 'true' }));
+  longPress(b, () => noteSheet(c, dk), () => toggle(c, dk));
+  return b;
+}
+
+function longPress(el, onLong, onTap) {
+  let tm = 0, fired = false, x = 0, y = 0;
+  el.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    fired = false; x = e.clientX; y = e.clientY; clearTimeout(tm);
+    tm = setTimeout(() => { fired = true; swallowClick = true; onLong(); }, 450);
+  });
+  el.addEventListener('pointermove', e => { if (Math.abs(e.clientX - x) + Math.abs(e.clientY - y) > 10) clearTimeout(tm); });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(ev, () => clearTimeout(tm));
+  el.addEventListener('click', e => { if (fired) { fired = false; e.preventDefault(); return; } onTap(); });
+  el.addEventListener('contextmenu', e => { e.preventDefault(); clearTimeout(tm); if (!fired) { fired = true; onLong(); } });
+}
+
+function noteSheet(c, dk) {
+  const e = entry(dk, c.id);
+  const inp = h('input', { type: 'text', value: e?.n || '', placeholder: 'Notiz (optional)', maxlength: '200', autocomplete: 'off', enterkeyhint: 'done' });
+  const doSave = () => {
+    const n = inp.value.trim();
+    put(dk, c.id, { ...(n ? { n } : {}), ...(e?.a ? { a: e.a } : {}) });
+    if (!e) applyImplies(c, dk);
+    closeSheet(); changed();
+  };
+  inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); doSave(); } });
+  openSheet(
+    h('h3', null, c.emoji + ' ' + c.name),
+    h('p', { class: 'sub' }, fFull.format(parse(dk))),
+    h('label', { for: 'note' }, 'Notiz'), Object.assign(inp, { id: 'note' }),
+    h('div', { class: 'btns' },
+      h('button', { class: 'btn primary', type: 'button', onclick: doSave }, e ? 'Speichern' : 'Erledigt + Notiz'),
+      e ? h('button', { class: 'btn danger', type: 'button', onclick: () => { closeSheet(); toggle(c, dk); } }, 'Nicht erledigt') : null,
+      h('button', { class: 'btn ghost', type: 'button', onclick: closeSheet }, 'Abbrechen')));
+}
+
+function yearNav() {
+  const cur = new Date().getFullYear();
+  return h('div', { class: 'nav' },
+    h('button', { class: 'icon', type: 'button', 'aria-label': 'Vorheriges Jahr', onclick: () => { st.year--; st.sel = null; render(); } }, chev('l')),
+    h('button', { class: 'icon', type: 'button', 'aria-label': 'Nächstes Jahr', disabled: st.year >= cur, onclick: () => { st.year++; st.sel = null; render(); } }, chev('r')));
+}
+
+function viewYear() {
+  const c = st.detail && data.cats[st.detail];
+  if (c) return viewDetail(c);
+  const counts = countYear(st.year);
+  const cats = sortedCats().filter(x => !x.archived || counts[x.id]);
+  const max = Math.max(1, ...cats.map(x => counts[x.id] || 0));
+  return h('section', null,
+    h('header', { class: 'head' }, h('div', null, h('h1', null, String(st.year)), h('p', { class: 'sub' }, 'Tage pro Kategorie')), yearNav()),
+    cats.map(x => h('button', { class: 'row' + (x.archived ? ' arch' : ''), type: 'button', onclick: () => { st.detail = x.id; st.sel = null; render(); window.scrollTo(0, 0); } },
+      h('span', { class: 'em', 'aria-hidden': 'true' }, x.emoji),
+      h('span', null, h('span', { class: 'nm' }, x.name), h('span', { class: 'bar' }, h('i', { style: { width: (100 * (counts[x.id] || 0) / max) + '%', background: x.color } }))),
+      h('span', { class: 'cnt' }, String(counts[x.id] || 0)))),
+    h('p', { class: 'hint' }, 'Kategorie antippen für den Kalender'));
+}
+
+function viewDetail(c) {
+  const y = st.year, t = today(), tk = dkey(t);
+  const days = new Set(Object.keys(data.days).filter(dk => dk.startsWith(y + '-') && entry(dk, c.id)));
+  const start = new Date(y, 0, 1, 12), end = y === t.getFullYear() ? t : new Date(y, 11, 31, 12);
+  const weeks = Math.max(1, (dayDiff(end, start) + 1) / 7);
+  const last = lastDay(c.id);
+  const months = [];
+  for (let m = 0; m < 12; m++) {
+    const first = new Date(y, m, 1, 12), dim = new Date(y, m + 1, 0).getDate(), off = (first.getDay() + 6) % 7;
+    const cells = []; let cnt = 0;
+    for (let i = 0; i < off; i++) cells.push(h('i', { class: 'd x' }));
+    for (let d = 1; d <= dim; d++) {
+      const dk = `${y}-${pad(m + 1)}-${pad(d)}`, on = days.has(dk); if (on) cnt++;
+      cells.push(h('button', {
+        type: 'button', class: 'd' + (on ? ' on' : '') + (dk > tk ? ' fut' : '') + (dk === tk ? ' now' : '') + (st.sel === dk ? ' sel' : ''),
+        'aria-label': fShort.format(new Date(y, m, d, 12)) + (on ? ', erledigt' : ''),
+        onclick: () => { st.sel = dk; render(); },
+      }));
+    }
+    months.push(h('div', { class: 'mon' }, h('h4', null, h('span', null, fMon.format(first).replace('.', '')), cnt ? h('b', null, String(cnt)) : null), h('div', { class: 'g' }, cells)));
+  }
+  let info;
+  if (st.sel) {
+    const e = entry(st.sel, c.id);
+    const txt = e ? (e.n || 'erledigt') + (e.a ? ` (via ${data.cats[e.a]?.name || ''})` : '') : 'kein Eintrag';
+    info = h('div', { class: 'sel-info' },
+      h('div', null, h('strong', null, fFull.format(parse(st.sel))), h('p', null, txt)),
+      h('button', { class: 'pill', type: 'button', onclick: () => { st.day = parse(st.sel); st.followToday = st.sel === tk; go('today'); } }, 'Tag öffnen'));
+  } else info = h('p', { class: 'hint' }, 'Tag antippen für Details');
+  return h('section', { style: { '--c': c.color } },
+    h('div', { class: 'top' }, h('button', { class: 'pill', type: 'button', onclick: () => { st.detail = null; render(); } }, '‹ Übersicht'), yearNav()),
+    h('header', { class: 'dhead' }, h('span', { class: 'em', 'aria-hidden': 'true' }, c.emoji), h('div', null, h('h1', null, c.name), h('p', { class: 'sub' }, String(y)))),
+    h('div', { class: 'stats' },
+      h('div', { class: 'stat first' }, h('b', null, String(days.size)), h('span', null, days.size === 1 ? 'Tag' : 'Tage')),
+      h('div', { class: 'stat' }, h('b', null, fNum.format(days.size / weeks)), h('span', null, 'Ø pro Woche')),
+      lastStat(last)),
+    h('div', { class: 'months' }, months),
+    info);
+}
+
+function lastStat(last) {
+  if (!last) return h('div', { class: 'stat' }, h('b', null, '–'), h('span', null, 'zuletzt'));
+  const n = dayDiff(today(), parse(last));
+  return n <= 1
+    ? h('div', { class: 'stat' }, h('b', { class: 'sm' }, n === 0 ? 'heute' : 'gestern'), h('span', null, 'zuletzt'))
+    : h('div', { class: 'stat' }, h('b', null, String(n)), h('span', null, 'Tage her'));
+}
+
+function viewSettings() {
+  return h('section', null,
+    h('header', { class: 'head' }, h('h1', null, 'Einstellungen')),
+    h('h2', null, 'Sync mit GitHub'),
+    syncReady() ? syncCard() : syncForm(),
+    h('h2', null, 'Kategorien'),
+    h('div', { class: 'card' },
+      sortedCats().map((c, i, arr) => h('div', { class: 'crow' },
+        h('button', { class: 'main', type: 'button', onclick: () => catSheet(c) },
+          h('span', { class: 'sw', style: { background: c.color } }),
+          h('span', null, c.emoji + ' ' + c.name),
+          c.archived ? h('span', { class: 'tag' }, 'archiviert') : (c.implies.length ? h('span', { class: 'tag' }, '+' + c.implies.length) : null)),
+        h('button', { class: 'mv', type: 'button', 'aria-label': 'Nach oben', disabled: i === 0, onclick: () => swap(c, arr[i - 1]) }, '↑'),
+        h('button', { class: 'mv', type: 'button', 'aria-label': 'Nach unten', disabled: i === arr.length - 1, onclick: () => swap(c, arr[i + 1]) }, '↓'))),
+      h('button', { class: 'add', type: 'button', onclick: () => catSheet(null) }, '+ Neue Kategorie')),
+    h('h2', null, 'Export'),
+    h('div', { class: 'card pad' },
+      h('div', { class: 'btns', style: { 'margin-top': '0' } },
+        h('button', { class: 'btn', type: 'button', onclick: exportCSV }, 'CSV exportieren'),
+        h('button', { class: 'btn', type: 'button', onclick: exportJSON }, 'Backup sichern'),
+        h('button', { class: 'btn', type: 'button', onclick: importJSON }, 'Backup einlesen')),
+      h('p', { class: 'small' }, 'CSV und Backup sind unverschlüsselt. Einlesen führt zusammen, es wird nichts überschrieben.')),
+    h('p', { class: 'small foot' }, 'Done speichert alles auf diesem Gerät. Mit Sync liegt im GitHub-Repo nur eine mit deiner Passphrase verschlüsselte Datei (PBKDF2 + AES-256-GCM).'));
+}
+
+const draft = {};   // Formularwerte überleben ein Neuzeichnen (nur im Arbeitsspeicher)
+function syncForm() {
+  const f = {};
+  const field = (id, lab, type, val, ph) => {
+    const inp = h('input', { id, type, value: draft[id] ?? val ?? '', placeholder: ph || '', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' });
+    inp.addEventListener('input', () => { draft[id] = inp.value; });
+    return [h('label', { for: id }, lab), f[id] = inp];
+  };
+  const err = h('p', { class: 'err', hidden: true });
+  const btn = h('button', { class: 'btn primary', type: 'button' }, 'Verbinden');
+  btn.addEventListener('click', async () => {
+    err.hidden = true;
+    const c = { owner: f.owner.value.trim(), repo: f.repo.value.trim(), path: f.path.value.trim().replace(/^\/+/, '') || 'done.json', token: f.token.value.trim() };
+    const p1 = f.pass.value, p2 = f.pass2.value;
+    const fail = m => { err.textContent = m; err.hidden = false; btn.disabled = false; btn.textContent = 'Verbinden'; };
+    if (!c.owner || !c.repo || !c.token) return fail('Bitte Benutzer, Repo und Token ausfüllen.');
+    if (p1.length < 10) return fail('Passphrase: mindestens 10 Zeichen.');
+    if (p1 !== p2) return fail('Die Passphrasen stimmen nicht überein.');
+    btn.disabled = true; btn.textContent = 'Verbinde …';
+    try { await connect(c, p1); } catch (e) { fail(errMsg(e)); }
+  });
+  return h('div', { class: 'card pad' },
+    h('p', { class: 'small', style: { 'margin-top': '0' } }, 'Privates Repo + fine-grained Token (nur dieses Repo, „Contents: Read and write“). Die Passphrase verlässt das Gerät nie – ohne sie sind die Daten nicht wiederherstellbar.'),
+    h('div', { class: 'cols' }, h('div', null, field('owner', 'GitHub-Benutzer', 'text', cfg?.owner)), h('div', null, field('repo', 'Privates Repo', 'text', cfg?.repo, 'done-data'))),
+    field('path', 'Datei', 'text', cfg?.path, 'done.json'),
+    field('token', 'Token', 'password', '', 'github_pat_…'),
+    field('pass', 'Passphrase', 'password'),
+    field('pass2', 'Passphrase wiederholen', 'password'),
+    err, h('div', { class: 'btns' }, btn));
+}
+
+async function connect(c, pass) {
+  const r = await api(c, repoUrl(c));
+  if (!r.ok) throw new HttpErr(r.status);
+  const repo = await r.json();
+  if (repo.private !== true) throw new Error('Dieses Repo ist öffentlich – bitte ein privates nehmen.');
+  const f = await getFile(c);
+  let ki, raw;
+  if (f) {
+    const file = parseFile(f.text);
+    ki = { salt: file.kdf.salt, iter: file.kdf.iter };
+    raw = await derive(pass, unb64(ki.salt), ki.iter);
+    try { await unseal(file, await aesKey(raw)); } catch { throw new Error('Die Passphrase passt nicht zur vorhandenen Datei.'); }
+  } else {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    ki = { salt: b64(salt), iter: ITER };
+    raw = await derive(pass, salt, ITER);
+  }
+  ki.raw = b64(raw);
+  cfg = c; keyInfo = ki; cryptoKey = await aesKey(raw);
+  save(LS.cfg, cfg); save(LS.key, keyInfo);
+  for (const k in draft) delete draft[k];
+  toast(f ? 'Verbunden – Daten werden geladen' : 'Verbunden – Datei wird angelegt');
+  render();
+  await sync();
+}
+
+function syncCard() {
+  return h('div', { class: 'card pad' },
+    h('div', { class: 'repo' }, `${cfg.owner}/${cfg.repo}/${cfg.path}`),
+    statusEl(),
+    h('div', { class: 'btns' },
+      h('button', { class: 'btn primary', type: 'button', onclick: () => sync() }, 'Jetzt synchronisieren'),
+      h('button', { class: 'btn danger', type: 'button', onclick: async () => {
+        if (!(await ask('Sync trennen?', 'Token und Schlüssel werden von diesem Gerät gelöscht. Deine Einträge bleiben hier und im Repo erhalten.', 'Trennen', true))) return;
+        cfg = { owner: cfg.owner, repo: cfg.repo, path: cfg.path }; save(LS.cfg, cfg);
+        keyInfo = null; cryptoKey = null; drop(LS.key); setSync('idle'); render();
+      } }, 'Trennen')));
+}
+
+function swap(a, b) {
+  if (!b) return;
+  const t = Date.now(), o = a.o;
+  data.cats[a.id] = { ...a, o: b.o, t };
+  data.cats[b.id] = { ...b, o, t };
+  changed();
+}
+
+function catSheet(c) {
+  const isNew = !c;
+  const name = h('input', { id: 'cn', type: 'text', value: c?.name || '', maxlength: '40', autocomplete: 'off' });
+  const emoji = h('input', { id: 'ce', type: 'text', value: c?.emoji || '', maxlength: '16', autocomplete: 'off' });
+  const color = h('input', { id: 'cc', type: 'color', value: c?.color || '#3B6FD8' });
+  const others = sortedCats().filter(x => x.id !== c?.id && !x.archived);
+  const checks = others.map(x => h('input', { type: 'checkbox', value: x.id, checked: !!c?.implies.includes(x.id) }));
+  const arch = h('input', { type: 'checkbox', checked: !!c?.archived });
+  const err = h('p', { class: 'err', hidden: true });
+  const doSave = () => {
+    const n = name.value.trim();
+    if (!n) { err.textContent = 'Bitte einen Namen eingeben.'; err.hidden = false; return; }
+    const id = c?.id || (n.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 24) || 'kat') + '-' + Math.random().toString(36).slice(2, 6);
+    data.cats[id] = {
+      id, name: n, emoji: emoji.value.trim().slice(0, 16), color: RE_COLOR.test(color.value) ? color.value : '#6B7280',
+      implies: checks.filter(x => x.checked).map(x => x.value),
+      archived: arch.checked, o: c ? c.o : Math.max(-1, ...Object.values(data.cats).map(x => x.o)) + 1, t: Date.now(),
+    };
+    closeSheet(); changed();
+  };
+  openSheet(
+    h('h3', null, isNew ? 'Neue Kategorie' : 'Kategorie bearbeiten'),
+    h('label', { for: 'cn' }, 'Name'), name,
+    h('div', { class: 'cols' }, h('div', null, h('label', { for: 'ce' }, 'Emoji'), emoji), h('div', { class: 'fix' }, h('label', { for: 'cc' }, 'Farbe'), color)),
+    others.length ? h('label', null, 'Zählt automatisch auch als') : null,
+    others.map((x, i) => h('label', { class: 'check' }, checks[i], x.emoji + ' ' + x.name)),
+    isNew ? null : h('label', { class: 'check' }, arch, 'Archiviert (ausgeblendet, Daten bleiben)'),
+    err,
+    h('div', { class: 'btns' },
+      h('button', { class: 'btn primary', type: 'button', onclick: doSave }, 'Speichern'),
+      h('button', { class: 'btn ghost', type: 'button', onclick: closeSheet }, 'Abbrechen')));
+}
+
+// ---------- Export / Import ----------
+async function saveFile(name, text, type) {
+  const file = new File([text], name, { type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = h('a', { href: URL.createObjectURL(file), download: name });
+  document.body.append(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+function exportCSV() {
+  const cell = v => { v = String(v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return /[;"\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const rows = [['Datum', 'Kategorie', 'Notiz', 'Automatisch durch']];
+  for (const dk of Object.keys(data.days).sort()) for (const c of sortedCats()) {
+    const e = entry(dk, c.id);
+    if (e) rows.push([dk, c.name, e.n || '', e.a ? (data.cats[e.a]?.name || e.a) : '']);
+  }
+  saveFile(`done-${dkey(today())}.csv`, '﻿' + rows.map(r => r.map(cell).join(';')).join('\r\n'), 'text/csv');
+}
+function exportJSON() { saveFile(`done-backup-${dkey(today())}.json`, JSON.stringify({ app: APP, v: 1, data }), 'application/json'); }
+function importJSON() {
+  const inp = h('input', { type: 'file', accept: 'application/json,.json' });
+  inp.addEventListener('change', async () => {
+    try {
+      const j = JSON.parse(await inp.files[0].text());
+      if (j.app !== APP) throw new Error();
+      const m = merge(data, sanitize(j.data));
+      data = m.data; changed(); toast('Backup eingelesen');
+    } catch { toast('Das ist keine gültige Done-Sicherung'); }
+  });
+  inp.click();
+}
+
+// ---------- Start ----------
+document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => {
+  if (b.dataset.view === 'year' && st.view === 'year') st.detail = null;
+  if (b.dataset.view === 'today' && st.view === 'today') st.followToday = true;
+  go(b.dataset.view);
+}));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (st.view !== 'settings') render(); sync(); } });
+window.addEventListener('online', () => sync());
+window.addEventListener('storage', e => { if (e.key === LS.data) { data = load(LS.data, data); render(); } });
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
+
+(async () => {
+  if (keyInfo?.raw) { try { cryptoKey = await aesKey(unb64(keyInfo.raw)); } catch { cryptoKey = null; } }
+  render();
+  sync();
+})();
+}
