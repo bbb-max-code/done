@@ -8,18 +8,15 @@ const RE_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const RE_ID = /^[a-z0-9-]{1,40}$/;
 const RE_COLOR = /^#[0-9a-fA-F]{6}$/;
 
+// Neutrale Startliste. Die eigenen Kategorien leben verschlüsselt in der Datei im Repo.
+// Unbenutzte Start-Kategorien (t = 0) verwirft ein Gerät, sobald es sich mit einer vorhandenen Datei verbindet.
 const DEFAULT_CATS = [
   ['sport', 'Sport', '🏃', '#2E9E5B'],
   ['arbeit', 'Arbeit', '💼', '#3B6FD8'],
-  ['boerse', 'Börse', '📈', '#0E8C8C'],
-  ['kinder', 'Mit Kindern lernen', '📚', '#E07B24'],
+  ['lesen', 'Lesen', '📚', '#E07B24'],
   ['kochen', 'Kochen', '🍳', '#C8453B'],
-  ['mutter', 'Mutter', '👵', '#9B5BC9'],
-  ['freunde', 'Freunde getroffen', '🤝', '#D9A400'],
-  ['holyfriday', 'Holy Friday', '😇', '#C2185B', ['alkohol', 'freunde', 'zocken']],
-  ['alkohol', 'Alkohol', '🍺', '#8D6E3F'],
-  ['zocken', 'Zocken', '🎮', '#0096C7'],
-  ['admin', 'Administrativa', '🗂️', '#6B7280'],
+  ['freunde', 'Freunde', '🤝', '#D9A400'],
+  ['haushalt', 'Haushalt', '🧹', '#0096C7'],
 ].map(([id, name, emoji, color, implies], o) => ({ id, name, emoji, color, implies: implies || [], archived: false, o, t: 0 }));
 
 // ---------- Speicher ----------
@@ -122,7 +119,7 @@ function changed() {
 function toggle(c, dk) {
   if (entry(dk, c.id)) {
     put(dk, c.id, { d: 1 });
-    // automatisch gesetzte Kategorien (z. B. durch Holy Friday) wieder entfernen, sofern ohne Notiz
+    // automatisch mit abgehakte Kategorien wieder entfernen, sofern ohne Notiz
     for (const id of c.implies || []) { const e = entry(dk, id); if (e && e.a === c.id && !e.n) put(dk, id, { d: 1 }); }
   } else {
     put(dk, c.id, {});
@@ -155,13 +152,25 @@ function merge(local, remote) {
     rn = true; return b;
   };
   const out = { v: 1, cats: {}, days: {} };
-  for (const id of new Set([...Object.keys(local.cats), ...Object.keys(remote.cats)])) out.cats[id] = pick(local.cats[id], remote.cats[id]);
+  for (const id of new Set([...Object.keys(local.cats), ...Object.keys(remote.cats)])) {
+    const a = local.cats[id], b = remote.cats[id];
+    out.cats[id] = a && b && a.t === b.t ? b : pick(a, b);   // Gleichstand (z. B. beide Start-Kategorie): Repo gewinnt
+  }
   for (const dk of new Set([...Object.keys(local.days), ...Object.keys(remote.days)])) {
     const a = local.days[dk] || {}, b = remote.days[dk] || {}, o = {};
     for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) o[id] = pick(a[id], b[id]);
     out.days[dk] = o;
   }
   return { data: out, localNewer: ln, remoteNewer: rn };
+}
+
+// Nie angefasste Start-Kategorien ohne Einträge weglassen, damit sie nicht in eine vorhandene Datei wandern.
+function pruneDefaults(d) {
+  const used = new Set();
+  for (const dk in d.days) for (const id in d.days[dk]) used.add(id);
+  const cats = {};
+  for (const [id, c] of Object.entries(d.cats)) if (c.t > 0 || used.has(id)) cats[id] = c;
+  return { ...d, cats };
 }
 
 // Fremde Daten (Repo, Import) streng prüfen – nur bekannte Felder, saubere Schlüssel.
@@ -271,7 +280,7 @@ async function sync() {
         if (file.kdf.salt !== keyInfo.salt) throw new Error('Datei wurde mit anderer Passphrase angelegt – bitte neu verbinden');
         try { remote = sanitize(await unseal(file, cryptoKey)); } catch { throw new Error('Entschlüsseln fehlgeschlagen – bitte neu verbinden'); }
       }
-      const m = merge(data, remote);
+      const m = merge(remote ? pruneDefaults(data) : data, remote);
       data = m.data; persist();
       const seq = changeSeq;
       if (m.remoteNewer) render();

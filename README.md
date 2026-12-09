@@ -34,7 +34,8 @@ Gehe zu *GitHub → Settings → Developer settings → Personal access tokens �
 - **Antippen:** als erledigt markieren. Nochmal tippen nimmt es zurück.
 - **Lange drücken** (am Mac: Rechtsklick): Notiz hinzufügen.
 - **‹ ›:** zwischen Tagen wechseln, um etwas nachzutragen. Am Mac gehen auch die Pfeiltasten.
-- **Holy Friday** hakt Alkohol, Freunde getroffen und Zocken automatisch mit ab. Nimmst du Holy Friday zurück, verschwinden diese auch wieder, außer sie haben eine Notiz oder waren schon vorher abgehakt.
+- **Zählt automatisch auch als:** Eine Kategorie kann andere automatisch mit abhaken (einstellbar unter Einstellungen → Kategorie). Nimmst du sie zurück, verschwinden die mit abgehakten auch wieder, außer sie haben eine Notiz oder waren schon vorher abgehakt.
+- **Start-Kategorien** sind neutral (Sport, Arbeit, Lesen, Kochen, Freunde, Haushalt). Deine eigenen Kategorien liegen verschlüsselt in der Datei im Repo. Verbindet sich ein neues Gerät mit einer vorhandenen Datei, verwirft es die unbenutzten Start-Kategorien und übernimmt die aus der Datei.
 - **Jahr:** zeigt die Anzahl der Tage pro Kategorie. Tippst du eine Kategorie an, siehst du den Jahreskalender. Tippst du dort einen Tag an, siehst du die Notiz und kannst den Tag öffnen.
 - **Einstellungen:** Kategorien anlegen, umbenennen, umfärben, sortieren oder archivieren und festlegen, welche andere Kategorie automatisch mit abgehakt wird. Außerdem gibt es dort den CSV-Export.
 
