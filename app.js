@@ -1,5 +1,14 @@
 'use strict';
-{
+(() => {
+// Nicht in fremden Seiten (iframes) laufen – Schutz gegen Clickjacking, da GitHub Pages
+// keinen frame-ancestors-Header setzen lässt.
+if (window.top !== window.self) {
+  const p = document.createElement('p');
+  p.className = 'hint';
+  p.textContent = 'Done läuft nicht eingebettet. Bitte direkt öffnen.';
+  document.body.replaceChildren(p);
+  return;
+}
 // ---------- Konstanten ----------
 const APP = 'done';
 const ITER = 600000;                       // PBKDF2-Iterationen (OWASP-Empfehlung für SHA-256)
@@ -271,6 +280,8 @@ async function sync() {
   if (syncing) { again = true; return; }
   syncing = true; setSync('busy');
   try {
+    // Vor jedem Sync: Ist das Daten-Repo noch privat? Sonst nichts lesen und nichts schreiben.
+    await assertPrivate(cfg, 'Das Daten-Repo ist öffentlich – Sync pausiert. Bitte wieder auf privat stellen.');
     for (let i = 0; ; i++) {
       if (i >= 4) throw new Error('Konflikt beim Schreiben – später nochmal');
       const f = await getFile(cfg);
@@ -485,7 +496,7 @@ function viewSettings() {
         h('button', { class: 'btn', type: 'button', onclick: exportCSV }, 'CSV exportieren'),
         h('button', { class: 'btn', type: 'button', onclick: exportJSON }, 'Backup sichern'),
         h('button', { class: 'btn', type: 'button', onclick: importJSON }, 'Backup einlesen')),
-      h('p', { class: 'small' }, 'CSV und Backup sind unverschlüsselt. Einlesen führt zusammen, es wird nichts überschrieben.')),
+      h('p', { class: 'small' }, 'CSV und Backup sind unverschlüsselt. Einlesen ergänzt nur fehlende Einträge und Kategorien – Vorhandenes wird weder geändert noch gelöscht.')),
     h('p', { class: 'small foot' }, 'Done speichert alles auf diesem Gerät. Mit Sync liegt im GitHub-Repo nur eine mit deiner Passphrase verschlüsselte Datei (PBKDF2 + AES-256-GCM).'));
 }
 
@@ -520,11 +531,15 @@ function syncForm() {
     err, h('div', { class: 'btns' }, btn));
 }
 
-async function connect(c, pass) {
+async function assertPrivate(c, msg) {
   const r = await api(c, repoUrl(c));
   if (!r.ok) throw new HttpErr(r.status);
   const repo = await r.json();
-  if (repo.private !== true) throw new Error('Dieses Repo ist öffentlich – bitte ein privates nehmen.');
+  if (repo.private !== true) throw new Error(msg);
+}
+
+async function connect(c, pass) {
+  await assertPrivate(c, 'Dieses Repo ist öffentlich – bitte ein privates nehmen.');
   const f = await getFile(c);
   let ki, raw;
   if (f) {
@@ -620,15 +635,40 @@ function exportCSV() {
   saveFile(`done-${dkey(today())}.csv`, '﻿' + rows.map(r => r.map(cell).join(';')).join('\r\n'), 'text/csv');
 }
 function exportJSON() { saveFile(`done-backup-${dkey(today())}.json`, JSON.stringify({ app: APP, v: 1, data }), 'application/json'); }
+// Import ergänzt nur: neue Kategorien und Einträge, die lokal noch gar nicht vorkommen.
+// Vorhandenes (auch Löschungen) bleibt unangetastet, Löschungen aus dem Backup werden ignoriert,
+// Zeitstempel in der Zukunft werden verworfen.
+function importAdditive(local, imp) {
+  const limit = Date.now() + 5 * 60e3;
+  const out = { v: 1, cats: { ...local.cats }, days: {} };
+  for (const dk in local.days) out.days[dk] = { ...local.days[dk] };
+  let cats = 0, entries = 0, skipped = 0;
+  for (const [id, c] of Object.entries(imp.cats)) {
+    if (out.cats[id]) continue;
+    if (c.t > limit) { skipped++; continue; }
+    out.cats[id] = c; cats++;
+  }
+  for (const [dk, day] of Object.entries(imp.days)) for (const [id, e] of Object.entries(day)) {
+    if (e.d || out.days[dk]?.[id]) continue;
+    if (e.t > limit) { skipped++; continue; }
+    (out.days[dk] ||= {})[id] = e; entries++;
+  }
+  return { data: out, cats, entries, skipped };
+}
 function importJSON() {
   const inp = h('input', { type: 'file', accept: 'application/json,.json' });
   inp.addEventListener('change', async () => {
+    let r;
     try {
       const j = JSON.parse(await inp.files[0].text());
       if (j.app !== APP) throw new Error();
-      const m = merge(data, sanitize(j.data));
-      data = m.data; changed(); toast('Backup eingelesen');
-    } catch { toast('Das ist keine gültige Done-Sicherung'); }
+      r = importAdditive(data, sanitize(j.data));
+    } catch { toast('Das ist keine gültige Done-Sicherung'); return; }
+    if (!r.cats && !r.entries) { toast(r.skipped ? `Nichts übernommen – ${r.skipped} Einträge mit Zeitstempel in der Zukunft ignoriert` : 'Nichts Neues im Backup'); return; }
+    const txt = `${r.entries} neue Einträge und ${r.cats} neue Kategorien werden ergänzt. Vorhandene Einträge werden nicht geändert oder gelöscht.`
+      + (r.skipped ? ` ${r.skipped} Einträge mit Zeitstempel in der Zukunft werden ignoriert.` : '');
+    if (!(await ask('Backup einlesen?', txt, 'Ergänzen'))) return;
+    data = r.data; changed(); toast('Backup eingelesen');
   });
   inp.click();
 }
@@ -650,4 +690,4 @@ if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
   render();
   sync();
 })();
-}
+})();

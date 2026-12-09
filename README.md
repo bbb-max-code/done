@@ -45,7 +45,10 @@ Gehe zu *GitHub → Settings → Developer settings → Personal access tokens �
 - **Auf dem Gerät** liegen die Einträge, der Token und der Schlüssel im Browser-Speicher (localStorage) der App. Wer dein entsperrtes iPhone hat, sieht die App ohnehin.
 - **CSP:** Erlaubt sind nur eigene Dateien und `api.github.com`. Es gibt kein `innerHTML`, keine CDNs und kein Tracking.
 - **Gemeinsamer Origin:** Alle Pages-Seiten unter `<dein-user>.github.io` teilen sich denselben Browser-Speicher. Wenn du dort noch andere Projekte mit fremdem JavaScript hostest, nimm für Done besser eine eigene Subdomain (Custom Domain in den Pages-Einstellungen).
-- Ein öffentliches Daten-Repo lehnt die App ab.
+- **Daten-Repo muss privat bleiben:** Die App prüft die Sichtbarkeit beim Verbinden und vor jedem Sync. Ist das Repo öffentlich, liest und schreibt sie nichts und meldet einen Sync-Fehler.
+- **Kein Einbetten:** In einem fremden iframe zeigt die App nur einen Hinweis (Schutz gegen Clickjacking, da GitHub Pages keinen `frame-ancestors`-Header erlaubt).
+- **Backup einlesen** ergänzt nur fehlende Einträge und Kategorien, nach einer Vorschau mit Bestätigung. Vorhandenes wird nicht geändert, Löschungen aus der Datei und Zeitstempel in der Zukunft werden ignoriert.
+- **Offline-Cache:** Der Service Worker cacht nur die App-Dateien selbst.
 
 ## Updates
 Lade die geänderten Dateien ins App-Repo hoch. Die App holt sie sich im Hintergrund und zeigt sie beim nächsten Öffnen an. GitHub Pages cacht allerdings bis zu 10 Minuten. Die Daten sind davon nicht betroffen.
