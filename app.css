@@ -113,6 +113,7 @@ input[type=text], input[type=password] {
   width: 100%; font: 16px var(--font); color: var(--ink); background: var(--bg);
   border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px;
 }
+input::placeholder { color: var(--mute); opacity: .55; }
 input[type=color] { width: 56px; height: 46px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); padding: 3px; }
 .check { display: flex; align-items: center; gap: 10px; color: var(--ink); font-size: 15px; margin: 8px 0; }
 .check input { width: 20px; height: 20px; }

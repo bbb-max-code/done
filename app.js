@@ -492,10 +492,10 @@ function syncForm() {
   const btn = h('button', { class: 'btn primary', type: 'button' }, 'Verbinden');
   btn.addEventListener('click', async () => {
     err.hidden = true;
-    const c = { owner: f.owner.value.trim(), repo: f.repo.value.trim(), path: f.path.value.trim().replace(/^\/+/, '') || 'done.json', token: f.token.value.trim() };
+    const c = { owner: f.owner.value.trim(), repo: f.repo.value.trim() || 'done-data', path: f.path.value.trim().replace(/^\/+/, '') || 'done.json', token: f.token.value.trim() };
     const p1 = f.pass.value, p2 = f.pass2.value;
     const fail = m => { err.textContent = m; err.hidden = false; btn.disabled = false; btn.textContent = 'Verbinden'; };
-    if (!c.owner || !c.repo || !c.token) return fail('Bitte Benutzer, Repo und Token ausfüllen.');
+    if (!c.owner || !c.token) return fail(!c.owner ? 'Bitte GitHub-Benutzer ausfüllen.' : 'Bitte Token ausfüllen.');
     if (p1.length < 10) return fail('Passphrase: mindestens 10 Zeichen.');
     if (p1 !== p2) return fail('Die Passphrasen stimmen nicht überein.');
     btn.disabled = true; btn.textContent = 'Verbinde …';
@@ -503,8 +503,8 @@ function syncForm() {
   });
   return h('div', { class: 'card pad' },
     h('p', { class: 'small', style: { 'margin-top': '0' } }, 'Privates Repo + fine-grained Token (nur dieses Repo, „Contents: Read and write“). Die Passphrase verlässt das Gerät nie – ohne sie sind die Daten nicht wiederherstellbar.'),
-    h('div', { class: 'cols' }, h('div', null, field('owner', 'GitHub-Benutzer', 'text', cfg?.owner)), h('div', null, field('repo', 'Privates Repo', 'text', cfg?.repo, 'done-data'))),
-    field('path', 'Datei', 'text', cfg?.path, 'done.json'),
+    h('div', { class: 'cols' }, h('div', null, field('owner', 'GitHub-Benutzer', 'text', cfg?.owner)), h('div', null, field('repo', 'Privates Repo', 'text', cfg?.repo || 'done-data'))),
+    field('path', 'Datei', 'text', cfg?.path || 'done.json'),
     field('token', 'Token', 'password', '', 'github_pat_…'),
     field('pass', 'Passphrase', 'password'),
     field('pass2', 'Passphrase wiederholen', 'password'),
