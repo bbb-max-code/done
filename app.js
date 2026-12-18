@@ -416,7 +416,9 @@ function viewYear() {
   const c = st.detail && data.cats[st.detail];
   if (c) return viewDetail(c);
   const counts = countYear(st.year);
-  const cats = sortedCats().filter(x => !x.archived || counts[x.id]);
+  // Häufigste zuerst; bei Gleichstand die eigene Reihenfolge
+  const cats = sortedCats().filter(x => !x.archived || counts[x.id])
+    .sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0) || a.o - b.o);
   const max = Math.max(1, ...cats.map(x => counts[x.id] || 0));
   return h('section', null,
     h('header', { class: 'head' }, h('div', null, h('h1', null, String(st.year)), h('p', { class: 'sub' }, 'Tage pro Kategorie')), yearNav()),
