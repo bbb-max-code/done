@@ -11,7 +11,7 @@ if (window.top !== window.self) {
 }
 // ---------- Konstanten ----------
 const APP = 'done';
-const VERSION = '2026-12-19 12:25';         // Stand des Codes (Europe/Berlin), wird bei jeder Änderung aktualisiert
+const VERSION = '2026-12-19 12:29';         // Stand des Codes (Europe/Berlin), wird bei jeder Änderung aktualisiert
 const ITER = 600000;                       // PBKDF2-Iterationen (OWASP-Empfehlung für SHA-256)
 const LS = { data: 'done.data', cfg: 'done.cfg', key: 'done.key', meta: 'done.meta', ui: 'done.ui' };
 const RE_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -554,7 +554,9 @@ function viewSettings() {
         h('button', { class: 'btn', type: 'button', onclick: importJSON }, 'Backup einlesen')),
       h('p', { class: 'small' }, 'CSV und Backup sind unverschlüsselt. Einlesen ergänzt nur fehlende Einträge und Kategorien – Vorhandenes wird weder geändert noch gelöscht.')),
     h('p', { class: 'small foot' }, 'Done speichert alles auf diesem Gerät. Mit Sync liegt im GitHub-Repo nur eine mit deiner Passphrase verschlüsselte Datei (PBKDF2 + AES-256-GCM).'),
-    h('p', { class: 'small foot version' }, 'Version ' + VERSION));
+    h('div', { class: 'foot vrow' },
+      h('span', { class: 'small version' }, 'Version ' + VERSION),
+      h('button', { class: 'pill', type: 'button', onclick: e => hardReload(e.currentTarget) }, 'Neu laden')));
 }
 
 const draft = {};   // Formularwerte überleben ein Neuzeichnen (nur im Arbeitsspeicher)
@@ -629,6 +631,23 @@ function syncCard() {
         cfg = { owner: cfg.owner, repo: cfg.repo, path: cfg.path }; save(LS.cfg, cfg);
         keyInfo = null; cryptoKey = null; drop(LS.key); setSync('idle'); render();
       } }, 'Trennen')));
+}
+
+// Offline-Cache leeren und frisch vom Server laden – nur wenn der Server erreichbar ist.
+async function hardReload(btn) {
+  btn.disabled = true; btn.textContent = 'Lade …';
+  try {
+    // Query-Parameter: geht am Service Worker vorbei direkt ans Netz – offline schlägt das fehl.
+    const r = await fetch('index.html?ping=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) throw new Error();
+    const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+    if (reg) await reg.update().catch(() => {});
+    if (window.caches) for (const k of await caches.keys()) await caches.delete(k);
+    location.reload();
+  } catch {
+    btn.disabled = false; btn.textContent = 'Neu laden';
+    toast('Keine Verbindung – bitte später nochmal');
+  }
 }
 
 function swap(a, b) {

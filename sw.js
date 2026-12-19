@@ -1,13 +1,13 @@
 // Done Service Worker: nur die App-Dateien offline verfügbar machen (stale-while-revalidate).
 // Alles andere – fremde Domains (GitHub-API), andere Pfade, Query-Varianten – geht unverändert ans Netz.
-const CACHE = 'done-v2';
+const CACHE = 'done-v3';
 const FILES = ['./index.html', './app.js', './app.css', './manifest.webmanifest', './icon-180.png', './icon-512.png'];
 const ASSETS = new Set(FILES.map(f => new URL(f, self.location).href));
 const INDEX = new URL('./index.html', self.location).href;
 const ROOT = new URL('./', self.location).href;
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -19,7 +19,8 @@ self.addEventListener('activate', e => {
 async function swr(e, key, req) {
   const cache = await caches.open(CACHE);
   const cached = await cache.match(key);
-  const fresh = fetch(req).then(res => {
+  // no-cache: beim Server nachfragen (ETag), statt bis zu 10 Minuten eine alte HTTP-Cache-Kopie zu nehmen
+  const fresh = fetch(typeof req === 'string' ? req : req.url, { cache: 'no-cache' }).then(res => {
     if (res.ok && !res.redirected && res.type === 'basic') cache.put(key, res.clone());
     return res;
   }).catch(() => null);
