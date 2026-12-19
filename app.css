@@ -134,6 +134,7 @@ input[type=color] { width: 56px; height: 46px; border: 1px solid var(--line); bo
 .err { color: var(--red); font-size: 14px; margin: 10px 0 0; }
 .repo { font-weight: 600; overflow-wrap: anywhere; }
 .foot { margin: 24px 4px; }
+.foot.version { margin-top: -12px; font-variant-numeric: tabular-nums; }
 .cols { display: flex; gap: 12px; align-items: flex-start; }
 .cols > div { flex: 1; }
 .cols > .fix { flex: none; }

@@ -51,4 +51,4 @@ Gehe zu *GitHub → Settings → Developer settings → Personal access tokens �
 - **Offline-Cache:** Der Service Worker cacht nur die App-Dateien selbst.
 
 ## Updates
-Lade die geänderten Dateien ins App-Repo hoch. Die App holt sie sich im Hintergrund und zeigt sie beim nächsten Öffnen an. GitHub Pages cacht allerdings bis zu 10 Minuten. Die Daten sind davon nicht betroffen.
+Lade die geänderten Dateien ins App-Repo hoch und setze dabei `VERSION` oben in `app.js` auf Datum und Uhrzeit der Änderung. Welcher Stand auf einem Gerät läuft, steht ganz unten in den Einstellungen. Die App holt sie sich im Hintergrund und zeigt sie beim nächsten Öffnen an. GitHub Pages cacht allerdings bis zu 10 Minuten. Die Daten sind davon nicht betroffen.

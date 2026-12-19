@@ -11,6 +11,7 @@ if (window.top !== window.self) {
 }
 // ---------- Konstanten ----------
 const APP = 'done';
+const VERSION = '2026-12-19 12:25';         // Stand des Codes (Europe/Berlin), wird bei jeder Änderung aktualisiert
 const ITER = 600000;                       // PBKDF2-Iterationen (OWASP-Empfehlung für SHA-256)
 const LS = { data: 'done.data', cfg: 'done.cfg', key: 'done.key', meta: 'done.meta', ui: 'done.ui' };
 const RE_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -552,7 +553,8 @@ function viewSettings() {
         h('button', { class: 'btn', type: 'button', onclick: exportJSON }, 'Backup sichern'),
         h('button', { class: 'btn', type: 'button', onclick: importJSON }, 'Backup einlesen')),
       h('p', { class: 'small' }, 'CSV und Backup sind unverschlüsselt. Einlesen ergänzt nur fehlende Einträge und Kategorien – Vorhandenes wird weder geändert noch gelöscht.')),
-    h('p', { class: 'small foot' }, 'Done speichert alles auf diesem Gerät. Mit Sync liegt im GitHub-Repo nur eine mit deiner Passphrase verschlüsselte Datei (PBKDF2 + AES-256-GCM).'));
+    h('p', { class: 'small foot' }, 'Done speichert alles auf diesem Gerät. Mit Sync liegt im GitHub-Repo nur eine mit deiner Passphrase verschlüsselte Datei (PBKDF2 + AES-256-GCM).'),
+    h('p', { class: 'small foot version' }, 'Version ' + VERSION));
 }
 
 const draft = {};   // Formularwerte überleben ein Neuzeichnen (nur im Arbeitsspeicher)
