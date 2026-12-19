@@ -75,6 +75,15 @@ h3 { font-size: 20px; margin: 0; }
 .bar i { display: block; height: 100%; border-radius: 3px; }
 .cnt { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
+/* Zeitraum-Umschalter + Wochentage */
+.seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 2px; margin-top: 14px; background: var(--cell); border-radius: 11px; }
+.seg button { min-height: 40px; border: 0; border-radius: 9px; background: none; font-size: 14px; font-weight: 600; color: var(--mute); }
+.seg button[aria-pressed=true] { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); }
+.wk { display: flex; gap: 3px; margin-top: 6px; }
+.wk i { width: 20px; height: 20px; border-radius: 5px; background: var(--cell); color: var(--mute); font: 600 10px/20px var(--font); font-style: normal; text-align: center; }
+.wk i.on { background: var(--c); color: var(--on); }
+.wk i.fut { opacity: .35; }
+
 /* Jahr – Detail */
 .top { display: flex; justify-content: space-between; align-items: center; padding-top: 14px; }
 .dhead { display: flex; align-items: center; gap: 14px; padding: 14px 0 6px; }

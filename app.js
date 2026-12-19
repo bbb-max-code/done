@@ -12,7 +12,7 @@ if (window.top !== window.self) {
 // ---------- Konstanten ----------
 const APP = 'done';
 const ITER = 600000;                       // PBKDF2-Iterationen (OWASP-Empfehlung für SHA-256)
-const LS = { data: 'done.data', cfg: 'done.cfg', key: 'done.key', meta: 'done.meta' };
+const LS = { data: 'done.data', cfg: 'done.cfg', key: 'done.key', meta: 'done.meta', ui: 'done.ui' };
 const RE_DAY = /^\d{4}-\d{2}-\d{2}$/;
 const RE_ID = /^[a-z0-9-]{1,40}$/;
 const RE_COLOR = /^#[0-9a-fA-F]{6}$/;
@@ -56,13 +56,16 @@ const fWeekday = F({ weekday: 'long' });
 const fLong = F({ day: 'numeric', month: 'long', year: 'numeric' });
 const fFull = F({ weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
 const fMon = F({ month: 'short' });
+const fMonth = F({ month: 'long' });
 const fShort = F({ day: 'numeric', month: 'short' });
 const fTime = F({ hour: '2-digit', minute: '2-digit' });
 const fNum = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 1 });
 const fmtSync = ts => { const d = new Date(ts); return dkey(d) === dkey(new Date()) ? fTime.format(d) : fShort.format(d) + ' ' + fTime.format(d); };
 
 // ---------- State ----------
-const st = { view: 'today', day: today(), followToday: true, year: new Date().getFullYear(), detail: null, sel: null, sync: 'idle', syncMsg: '' };
+const PERIODS = [['week', 'Woche'], ['month', 'Monat'], ['year', 'Jahr']];
+const savedPeriod = load(LS.ui, {}).period;
+const st = { view: 'today', day: today(), followToday: true, period: PERIODS.some(p => p[0] === savedPeriod) ? savedPeriod : 'week', anchor: today(), detail: null, sel: null, sync: 'idle', syncMsg: '' };
 
 // ---------- DOM-Helfer (kein innerHTML → kein XSS) ----------
 function h(tag, props, ...kids) {
@@ -140,10 +143,34 @@ function applyImplies(c, dk) {
   for (const id of c.implies || []) if (data.cats[id] && !entry(dk, id)) put(dk, id, { a: c.id });
 }
 
-function countYear(y) {
-  const out = {}, pre = y + '-';
-  for (const dk in data.days) if (dk.startsWith(pre)) for (const id in data.days[dk]) if (!data.days[dk][id].d) out[id] = (out[id] || 0) + 1;
+function countRange(from, to) {
+  const a = dkey(from), b = dkey(to), out = {};
+  for (const dk in data.days) if (dk >= a && dk <= b) for (const id in data.days[dk]) if (!data.days[dk][id].d) out[id] = (out[id] || 0) + 1;
   return out;
+}
+
+// ---------- Zeiträume: Woche (Mo–So), Monat, Jahr ----------
+function periodRange(p, a) {
+  if (p === 'week') { const s = addDays(a, -((a.getDay() + 6) % 7)); return [s, addDays(s, 6)]; }
+  if (p === 'month') return [new Date(a.getFullYear(), a.getMonth(), 1, 12), new Date(a.getFullYear(), a.getMonth() + 1, 0, 12)];
+  return [new Date(a.getFullYear(), 0, 1, 12), new Date(a.getFullYear(), 11, 31, 12)];
+}
+function isoWeek(d) {
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7));
+  return Math.ceil(((t - Date.UTC(t.getUTCFullYear(), 0, 1)) / 864e5 + 1) / 7);
+}
+function periodLabel() {
+  const [s, e] = periodRange(st.period, st.anchor);
+  if (st.period === 'week') return ['KW ' + isoWeek(s), `${fShort.format(s)} – ${fShort.format(e)} ${e.getFullYear()}`];
+  if (st.period === 'month') return [fMonth.format(s), String(s.getFullYear())];
+  return [String(s.getFullYear()), 'Tage pro Kategorie'];
+}
+function shiftPeriod(n) {
+  const a = st.anchor, p = st.period;
+  const b = p === 'week' ? addDays(a, 7 * n) : p === 'month' ? new Date(a.getFullYear(), a.getMonth() + n, 1, 12) : new Date(a.getFullYear() + n, a.getMonth(), 1, 12);
+  if (periodRange(p, b)[0] > today()) return;
+  st.anchor = b > today() ? today() : b; st.sel = null; render();
 }
 function lastDay(id) {
   let best = null;
@@ -405,32 +432,58 @@ function noteSheet(c, dk) {
       h('button', { class: 'btn ghost', type: 'button', onclick: closeSheet }, 'Abbrechen')));
 }
 
-function yearNav() {
-  const cur = new Date().getFullYear();
+function periodNav() {
+  const end = periodRange(st.period, st.anchor)[1];
+  const name = PERIODS.find(p => p[0] === st.period)[1];
   return h('div', { class: 'nav' },
-    h('button', { class: 'icon', type: 'button', 'aria-label': 'Vorheriges Jahr', onclick: () => { st.year--; st.sel = null; render(); } }, chev('l')),
-    h('button', { class: 'icon', type: 'button', 'aria-label': 'Nächstes Jahr', disabled: st.year >= cur, onclick: () => { st.year++; st.sel = null; render(); } }, chev('r')));
+    h('button', { class: 'icon', type: 'button', 'aria-label': (st.period === 'week' ? 'Vorherige ' : 'Vorheriger ') + name, onclick: () => shiftPeriod(-1) }, chev('l')),
+    h('button', { class: 'icon', type: 'button', 'aria-label': (st.period === 'week' ? 'Nächste ' : 'Nächster ') + name, disabled: end >= today(), onclick: () => shiftPeriod(1) }, chev('r')));
 }
+function yearNav() {
+  const y = st.anchor.getFullYear(), cur = new Date().getFullYear();
+  const shift = n => { const a = new Date(y + n, st.anchor.getMonth(), 1, 12); st.anchor = a > today() ? today() : a; st.sel = null; render(); };
+  return h('div', { class: 'nav' },
+    h('button', { class: 'icon', type: 'button', 'aria-label': 'Vorheriges Jahr', onclick: () => shift(-1) }, chev('l')),
+    h('button', { class: 'icon', type: 'button', 'aria-label': 'Nächstes Jahr', disabled: y >= cur, onclick: () => shift(1) }, chev('r')));
+}
+function segControl() {
+  return h('div', { class: 'seg', role: 'group', 'aria-label': 'Zeitraum' }, PERIODS.map(([k, l]) =>
+    h('button', { type: 'button', 'aria-pressed': String(st.period === k), onclick: () => { st.period = k; save(LS.ui, { period: k }); st.sel = null; render(); } }, l)));
+}
+const WD = ['M', 'D', 'M', 'D', 'F', 'S', 'S'];
 
 function viewYear() {
   const c = st.detail && data.cats[st.detail];
   if (c) return viewDetail(c);
-  const counts = countYear(st.year);
+  const [ps, pe] = periodRange(st.period, st.anchor);
+  const counts = countRange(ps, pe);
+  const [title, sub] = periodLabel();
+  const tk = dkey(today());
+  const week = st.period === 'week' ? Array.from({ length: 7 }, (_, i) => addDays(ps, i)) : null;
   // Häufigste zuerst; bei Gleichstand die eigene Reihenfolge
   const cats = sortedCats().filter(x => !x.archived || counts[x.id])
     .sort((a, b) => (counts[b.id] || 0) - (counts[a.id] || 0) || a.o - b.o);
   const max = Math.max(1, ...cats.map(x => counts[x.id] || 0));
   return h('section', null,
-    h('header', { class: 'head' }, h('div', null, h('h1', null, String(st.year)), h('p', { class: 'sub' }, 'Tage pro Kategorie')), yearNav()),
+    segControl(),
+    h('header', { class: 'head' }, h('div', null, h('h1', null, title), h('p', { class: 'sub' }, sub)), periodNav()),
     cats.map(x => h('button', { class: 'row' + (x.archived ? ' arch' : ''), type: 'button', onclick: () => { st.detail = x.id; st.sel = null; render(); window.scrollTo(0, 0); } },
       h('span', { class: 'em', 'aria-hidden': 'true' }, x.emoji),
-      h('span', null, h('span', { class: 'nm' }, x.name), h('span', { class: 'bar' }, h('i', { style: { width: (100 * (counts[x.id] || 0) / max) + '%', background: x.color } }))),
+      h('span', null, h('span', { class: 'nm' }, x.name), week
+        ? h('span', { class: 'wk', style: { '--c': x.color, '--on': onColor(x.color) } }, week.map(d => {
+            const k = dkey(d);
+            return h('i', { class: (entry(k, x.id) ? 'on' : '') + (k > tk ? ' fut' : '') }, WD[(d.getDay() + 6) % 7]);
+          }))
+        : h('span', { class: 'bar' }, h('i', { style: { width: (100 * (counts[x.id] || 0) / max) + '%', background: x.color } }))),
       h('span', { class: 'cnt' }, String(counts[x.id] || 0)))),
-    h('p', { class: 'hint' }, 'Kategorie antippen für den Kalender'));
+    h('p', { class: 'hint' }, 'Kategorie antippen für den Jahreskalender'));
 }
 
 function viewDetail(c) {
-  const y = st.year, t = today(), tk = dkey(t);
+  const y = st.anchor.getFullYear(), t = today(), tk = dkey(t);
+  const [ps, pe] = periodRange(st.period, st.anchor);
+  const pc = countRange(ps, pe)[c.id] || 0;
+  const plabel = st.period === 'week' ? 'in KW ' + isoWeek(ps) : st.period === 'month' ? 'im ' + fMonth.format(ps) : String(y);
   const days = new Set(Object.keys(data.days).filter(dk => dk.startsWith(y + '-') && entry(dk, c.id)));
   const start = new Date(y, 0, 1, 12), end = y === t.getFullYear() ? t : new Date(y, 11, 31, 12);
   const weeks = Math.max(1, (dayDiff(end, start) + 1) / 7);
@@ -462,8 +515,8 @@ function viewDetail(c) {
     h('div', { class: 'top' }, h('button', { class: 'pill', type: 'button', onclick: () => { st.detail = null; render(); } }, '‹ Übersicht'), yearNav()),
     h('header', { class: 'dhead' }, h('span', { class: 'em', 'aria-hidden': 'true' }, c.emoji), h('div', null, h('h1', null, c.name), h('p', { class: 'sub' }, String(y)))),
     h('div', { class: 'stats' },
-      h('div', { class: 'stat first' }, h('b', null, String(days.size)), h('span', null, days.size === 1 ? 'Tag' : 'Tage')),
-      h('div', { class: 'stat' }, h('b', null, fNum.format(days.size / weeks)), h('span', null, 'Ø pro Woche')),
+      h('div', { class: 'stat first' }, h('b', null, String(pc)), h('span', null, (pc === 1 ? 'Tag ' : 'Tage ') + plabel)),
+      h('div', { class: 'stat' }, h('b', null, fNum.format(days.size / weeks)), h('span', null, 'Ø/Woche ' + y)),
       lastStat(last)),
     h('div', { class: 'months' }, months),
     info);
