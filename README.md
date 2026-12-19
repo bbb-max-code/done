@@ -36,7 +36,8 @@ Gehe zu *GitHub → Settings → Developer settings → Personal access tokens �
 - **‹ ›:** zwischen Tagen wechseln, um etwas nachzutragen. Am Mac gehen auch die Pfeiltasten.
 - **Zählt automatisch auch als:** Eine Kategorie kann andere automatisch mit abhaken (einstellbar unter Einstellungen → Kategorie). Nimmst du sie zurück, verschwinden die mit abgehakten auch wieder, außer sie haben eine Notiz oder waren schon vorher abgehakt.
 - **Start-Kategorien** sind neutral (Sport, Arbeit, Lesen, Kochen, Freunde, Haushalt). Deine eigenen Kategorien liegen verschlüsselt in der Datei im Repo. Verbindet sich ein neues Gerät mit einer vorhandenen Datei, verwirft es die unbenutzten Start-Kategorien und übernimmt die aus der Datei.
-- **Jahr:** zeigt die Anzahl der Tage pro Kategorie. Tippst du eine Kategorie an, siehst du den Jahreskalender. Tippst du dort einen Tag an, siehst du die Notiz und kannst den Tag öffnen.
+- **Übersicht:** Woche, Monat oder Jahr. Zeigt die Tage pro Kategorie, sortiert nach Häufigkeit; in der Woche zusätzlich Mo–So. Tippst du eine Kategorie an, siehst du den Jahreskalender, dort per Tipp auf einen Tag die Notiz.
+- **Trends:** 3, 6 oder 12 Monate. Pro Kategorie die Tage pro Woche (Balken) und der Durchschnitt über 4 Wochen (Linie), aufgeteilt in „Nimmt zu“, „Nimmt ab“ und „Stabil“. Verglichen wird das letzte Viertel des Zeitraums mit dem Viertel davor, ab ±0,5 Tagen pro Woche gilt es als Veränderung. Nur abgeschlossene Wochen zählen.
 - **Einstellungen:** Kategorien anlegen, umbenennen, umfärben, sortieren oder archivieren und festlegen, welche andere Kategorie automatisch mit abgehakt wird. Außerdem gibt es dort den CSV-Export.
 
 ## Sicherheit

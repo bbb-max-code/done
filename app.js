@@ -11,7 +11,7 @@ if (window.top !== window.self) {
 }
 // ---------- Konstanten ----------
 const APP = 'done';
-const VERSION = '2026-12-19 12:29';         // Stand des Codes (Europe/Berlin), wird bei jeder Änderung aktualisiert
+const VERSION = '2026-12-19 14:07';         // Stand des Codes (Europe/Berlin), wird bei jeder Änderung aktualisiert
 const ITER = 600000;                       // PBKDF2-Iterationen (OWASP-Empfehlung für SHA-256)
 const LS = { data: 'done.data', cfg: 'done.cfg', key: 'done.key', meta: 'done.meta', ui: 'done.ui' };
 const RE_DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -66,7 +66,9 @@ const fmtSync = ts => { const d = new Date(ts); return dkey(d) === dkey(new Date
 // ---------- State ----------
 const PERIODS = [['week', 'Woche'], ['month', 'Monat'], ['year', 'Jahr']];
 const savedPeriod = load(LS.ui, {}).period;
-const st = { view: 'today', day: today(), followToday: true, period: PERIODS.some(p => p[0] === savedPeriod) ? savedPeriod : 'week', anchor: today(), detail: null, sel: null, sync: 'idle', syncMsg: '' };
+const TREND_RANGES = [[13, '3 Monate'], [26, '6 Monate'], [52, '12 Monate']];
+const savedTrend = load(LS.ui, {}).trendWeeks;
+const st = { view: 'today', day: today(), followToday: true, period: PERIODS.some(p => p[0] === savedPeriod) ? savedPeriod : 'week', anchor: today(), trendWeeks: TREND_RANGES.some(r => r[0] === savedTrend) ? savedTrend : 26, trendDetail: null, detail: null, sel: null, sync: 'idle', syncMsg: '' };
 
 // ---------- DOM-Helfer (kein innerHTML → kein XSS) ----------
 function h(tag, props, ...kids) {
@@ -360,7 +362,7 @@ function shiftDay(n) {
 }
 function render() {
   if (st.followToday) st.day = today();
-  const v = st.view === 'year' ? viewYear() : st.view === 'settings' ? viewSettings() : viewToday();
+  const v = st.view === 'year' ? viewYear() : st.view === 'trends' ? viewTrends() : st.view === 'settings' ? viewSettings() : viewToday();
   $view.replaceChildren(v);
   document.querySelectorAll('.tabs button').forEach(b => {
     if (b.dataset.view === st.view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
@@ -449,7 +451,7 @@ function yearNav() {
 }
 function segControl() {
   return h('div', { class: 'seg', role: 'group', 'aria-label': 'Zeitraum' }, PERIODS.map(([k, l]) =>
-    h('button', { type: 'button', 'aria-pressed': String(st.period === k), onclick: () => { st.period = k; save(LS.ui, { period: k }); st.sel = null; render(); } }, l)));
+    h('button', { type: 'button', 'aria-pressed': String(st.period === k), onclick: () => { st.period = k; save(LS.ui, { ...load(LS.ui, {}), period: k }); st.sel = null; render(); } }, l)));
 }
 const WD = ['M', 'D', 'M', 'D', 'F', 'S', 'S'];
 
@@ -529,6 +531,100 @@ function lastStat(last) {
   return n <= 1
     ? h('div', { class: 'stat' }, h('b', { class: 'sm' }, n === 0 ? 'heute' : 'gestern'), h('span', null, 'zuletzt'))
     : h('div', { class: 'stat' }, h('b', null, String(n)), h('span', null, 'Tage her'));
+}
+
+// ---------- Trends: Tage pro Woche, geglättet, letzte Wochen vs. davor ----------
+const avg = a => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
+const movAvg = (a, k = 4) => a.map((_, i) => avg(a.slice(Math.max(0, i - k + 1), i + 1)));
+const signed = d => (d > 0.05 ? '+' : d < -0.05 ? '−' : '±') + fNum.format(Math.abs(d));
+function weekSeries(n) {
+  const cur = periodRange('week', today())[0];             // Montag der laufenden Woche (zählt noch nicht mit)
+  const first = addDays(cur, -7 * n);
+  const starts = Array.from({ length: n }, (_, i) => addDays(first, 7 * i));
+  const a = dkey(first), b = dkey(addDays(cur, -1)), counts = {};
+  for (const dk in data.days) {
+    if (dk < a || dk > b) continue;
+    const wi = Math.floor(dayDiff(parse(dk), first) / 7);
+    for (const id in data.days[dk]) if (!data.days[dk][id].d) (counts[id] ||= Array(n).fill(0))[wi]++;
+  }
+  return { starts, counts, end: addDays(cur, -1) };
+}
+function trendOf(s) {
+  const w = Math.max(2, Math.round(s.length / 4));
+  const last = avg(s.slice(-w)), prev = avg(s.slice(-2 * w, -w));
+  return { last, prev, delta: last - prev, w, dir: last - prev >= 0.5 ? 'up' : last - prev <= -0.5 ? 'down' : 'flat' };
+}
+function svgEl(tag, attrs, ...kids) {
+  const el = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
+  for (const c of kids) el.append(c);
+  return el;
+}
+function sparkline(s, color) {
+  const n = s.length, H = Math.max(3, ...s);                // eigene Skala pro Kategorie, damit die Form sichtbar wird
+  const svg = svgEl('svg', { viewBox: `0 0 ${n} ${H}`, preserveAspectRatio: 'none', class: 'spark', 'aria-hidden': 'true' });
+  s.forEach((v, i) => { if (v) svg.append(svgEl('rect', { x: i + 0.18, y: H - v, width: 0.64, height: v, fill: color, 'fill-opacity': '0.22' })); });
+  svg.append(svgEl('polyline', { points: movAvg(s).map((v, i) => `${i + 0.5},${H - v}`).join(' '), fill: 'none', stroke: color, 'stroke-width': '2.5', 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+  return svg;
+}
+function bigChart(starts, s, color) {
+  const W = 340, H = 180, L = 20, R = 4, T = 8, B = 20, n = s.length, max = 7;
+  const pw = W - L - R, ph = H - T - B, bw = pw / n, y = v => T + ph - (v / max) * ph;
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'big', role: 'img', 'aria-label': 'Tage pro Woche' });
+  for (const g of [0, 2, 4, 6]) {
+    svg.append(svgEl('line', { x1: L, x2: W - R, y1: y(g), y2: y(g), class: 'grid' }));
+    const t = svgEl('text', { x: L - 6, y: y(g) + 3.5, 'text-anchor': 'end' }); t.textContent = String(g); svg.append(t);
+  }
+  s.forEach((v, i) => { if (v) svg.append(svgEl('rect', { x: L + i * bw + bw * 0.15, y: y(v), width: bw * 0.7, height: (v / max) * ph, rx: Math.min(2, bw * 0.2), fill: color, 'fill-opacity': '0.25' })); });
+  svg.append(svgEl('polyline', { points: movAvg(s).map((v, i) => `${L + (i + 0.5) * bw},${y(v)}`).join(' '), fill: 'none', stroke: color, 'stroke-width': '3', 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+  let lastM = -1;
+  starts.forEach((d, i) => {
+    const m = d.getMonth();
+    if (m === lastM) return; lastM = m;
+    if (i === 0 && d.getDate() > 7) return;
+    if (n > 30 && m % 2) return;
+    const t = svgEl('text', { x: L + (i + 0.5) * bw, y: H - 5, 'text-anchor': 'middle' }); t.textContent = fMon.format(d).replace('.', ''); svg.append(t);
+  });
+  return svg;
+}
+function trendSeg() {
+  return h('div', { class: 'seg', role: 'group', 'aria-label': 'Zeitraum' }, TREND_RANGES.map(([k, l]) =>
+    h('button', { type: 'button', 'aria-pressed': String(st.trendWeeks === k), onclick: () => { st.trendWeeks = k; save(LS.ui, { ...load(LS.ui, {}), trendWeeks: k }); render(); } }, l)));
+}
+function viewTrends() {
+  const n = st.trendWeeks, { starts, counts, end } = weekSeries(n);
+  const items = activeCats().map(c => { const s = counts[c.id] || Array(n).fill(0); return { c, s, tr: trendOf(s) }; }).filter(x => x.s.some(v => v));
+  const dc = st.trendDetail && items.find(x => x.c.id === st.trendDetail);
+  if (dc) return viewTrendDetail(dc, starts, end);
+  const w = trendOf(Array(n).fill(0)).w;
+  const card = ({ c, s, tr }) => h('button', { class: 'trow', type: 'button', onclick: () => { st.trendDetail = c.id; render(); window.scrollTo(0, 0); } },
+    h('span', { class: 'thead' },
+      h('span', { class: 'em', 'aria-hidden': 'true' }, c.emoji), h('span', { class: 'nm' }, c.name),
+      h('span', { class: 'delta ' + tr.dir, style: { '--c': c.color } }, (tr.dir === 'up' ? '↑ ' : tr.dir === 'down' ? '↓ ' : '→ ') + signed(tr.delta))),
+    sparkline(s, c.color),
+    h('span', { class: 'tsub' }, `Ø ${fNum.format(tr.last)} Tage pro Woche · vorher ${fNum.format(tr.prev)}`));
+  const group = (title, list) => list.length ? [h('h2', null, title), list.map(card)] : null;
+  const by = f => (a, b) => f(b) - f(a);
+  return h('section', null,
+    trendSeg(),
+    h('header', { class: 'head' }, h('div', null, h('h1', null, 'Trends'), h('p', { class: 'sub' }, `Letzte ${w} Wochen im Vergleich zu den ${w} davor`))),
+    group('Nimmt zu', items.filter(x => x.tr.dir === 'up').sort(by(x => x.tr.delta))),
+    group('Nimmt ab', items.filter(x => x.tr.dir === 'down').sort(by(x => -x.tr.delta))),
+    group('Stabil', items.filter(x => x.tr.dir === 'flat').sort(by(x => x.tr.last))),
+    items.length ? null : h('p', { class: 'hint' }, 'Noch keine Einträge in diesem Zeitraum – Trends erscheinen nach ein paar Wochen.'),
+    h('p', { class: 'hint' }, `Balken: Tage pro Woche · Linie: Ø über 4 Wochen · bis ${fShort.format(end)}`));
+}
+function viewTrendDetail({ c, s, tr }, starts, end) {
+  return h('section', { style: { '--c': c.color } },
+    h('div', { class: 'top' }, h('button', { class: 'pill', type: 'button', onclick: () => { st.trendDetail = null; render(); } }, '‹ Trends')),
+    h('header', { class: 'dhead' }, h('span', { class: 'em', 'aria-hidden': 'true' }, c.emoji),
+      h('div', null, h('h1', null, c.name), h('p', { class: 'sub' }, `${TREND_RANGES.find(r => r[0] === st.trendWeeks)[1]} bis ${fShort.format(end)}`))),
+    h('div', { class: 'stats' },
+      h('div', { class: 'stat first' }, h('b', null, fNum.format(tr.last)), h('span', null, `Ø letzte ${tr.w} Wo.`)),
+      h('div', { class: 'stat' }, h('b', null, fNum.format(tr.prev)), h('span', null, `Ø ${tr.w} Wo. davor`)),
+      h('div', { class: 'stat' }, h('b', { class: 'delta ' + tr.dir }, signed(tr.delta)), h('span', null, 'Veränderung'))),
+    h('div', { class: 'chart' }, bigChart(starts, s, c.color)),
+    h('p', { class: 'hint' }, 'Balken: Tage pro Woche · Linie: Ø über 4 Wochen'));
 }
 
 function viewSettings() {

@@ -84,6 +84,22 @@ h3 { font-size: 20px; margin: 0; }
 .wk i.on { background: var(--c); color: var(--on); }
 .wk i.fut { opacity: .35; }
 
+/* Trends */
+.trow { width: 100%; display: block; padding: 12px 14px 10px; margin-bottom: 8px; border: 0; border-radius: 14px; background: var(--card); text-align: left; }
+.thead { display: flex; align-items: center; gap: 10px; }
+.thead .em { font-size: 20px; }
+.thead .nm { font-weight: 600; font-size: 15px; flex: 1; }
+.delta { font-weight: 700; font-size: 15px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.delta.up, .delta.down { color: var(--c); }
+.delta.flat { color: var(--mute); }
+.stat b.delta.flat { color: var(--mute); }
+.spark { display: block; width: 100%; height: 44px; margin: 8px 0 6px; }
+.tsub { display: block; font-size: 13px; color: var(--mute); }
+.chart { background: var(--card); border-radius: var(--r); padding: 12px 10px 6px; }
+.big { display: block; width: 100%; height: auto; }
+.big text { fill: var(--mute); font: 10px var(--font); }
+.big .grid { stroke: var(--line); stroke-width: 1; }
+
 /* Jahr – Detail */
 .top { display: flex; justify-content: space-between; align-items: center; padding-top: 14px; }
 .dhead { display: flex; align-items: center; gap: 14px; padding: 14px 0 6px; }
